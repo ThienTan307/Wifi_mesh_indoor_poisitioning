@@ -1,0 +1,5 @@
+﻿# Dependencies cho PC_Online_KNN
+# MQTT da duoc thay the bang Serial COM (serial_server.py)
+pyserial>=3.5
+matplotlib>=3.7.0
+numpy>=1.24.0
