@@ -18,7 +18,6 @@ def normalize_bssid(raw_bssid: str | None) -> str:
             value = ":".join(parts)
     return value.strip()
 
-
 class EMAFilter:
     """Bộ lọc Trung bình Động Lũy thừa (Exponential Moving Average) cho RSSI."""
     def __init__(self, alpha: float = 0.3):

@@ -39,6 +39,7 @@ WifiScanner   scanner;
 
 unsigned long lastSendTime   = 0;  // Thoi diem gui payload gan nhat
 unsigned long scanIntervalMs = SCAN_INTERVAL_MIN_MS;
+unsigned long nextScanAttemptTime = 0;
 
 // Thoi diem bat dau scan (de tinh total cycle time cho debug)
 unsigned long scanStartTime  = 0;
@@ -94,14 +95,15 @@ void loop() {
     // ----------------------------------------------------------
     // PHA 1: Bat dau scan moi sau scanIntervalMs ke tu lan gui cuoi
     // ----------------------------------------------------------
-    if (scanner.isIdle() && (now - lastSendTime >= scanIntervalMs)) {
+    if (scanner.isIdle() &&
+        (now - lastSendTime >= scanIntervalMs) &&
+        (now >= nextScanAttemptTime)) {
         scanStartTime = now;
         bool started = scanner.startScan();
         if (started) {
             Serial.printf("[TAG] Bat dau async scan lan %u...\n", millis());
         } else {
-            // Hiem gap: Wi-Fi stack busy, thu lai sau 50ms
-            Serial.println("[TAG] WARN: Khong the bat dau scan, thu lai...");
+            nextScanAttemptTime = now + 500;
         }
     }
 

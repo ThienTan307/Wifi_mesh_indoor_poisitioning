@@ -1,18 +1,4 @@
-// ============================================================
-// WifiScanner.cpp - Quet Wi-Fi theo danh sach BSSID muc tieu
-//
-// [FIX] Async Scan Implementation:
-//   Truoc (BLOCKING - BUG):
-//     WiFi.scanNetworks(async=false) -> block 1.5-2.5s
-//     -> mesh.update() khong duoc goi -> mesh timeout -> packet loss
-//     -> ESP32 tra ve RSSI cached cu -> RSSI dong bang
-//
-//   Sau (ASYNC - FIX):
-//     WiFi.scanNetworks(async=true) -> tra ve ngay, scan chay nen
-//     -> loop() tiep tuc goi mesh.update() binh thuong
-//     -> Khi WiFi.scanComplete() >= 0: doc ket qua
-//     -> RSSI that su cua moi truong hien tai
-// ============================================================
+
 #include "WifiScanner.h"
 
 void WifiScanner::init() {
@@ -35,19 +21,14 @@ bool WifiScanner::startScan() {
         // Dang scan hoac chua doc ket qua cu - khong bat dau scan moi
         return false;
     }
+    if (millis() < _retryAfter) {
+        return false;
+    }
 
-    // [KEY FIX CỰC KỲ QUAN TRỌNG] Ép xung tốc độ Scan lên 13 lần!
-    // Mặc định WiFi.scanNetworks quét TẤT CẢ 13 kênh (tốn 1.5 - 2 giây).
-    // Vì tất cả ESP32 trong mạng painlessMesh ĐỀU NẰM CHUNG 1 KÊNH,
-    // Tag chỉ cần quét đúng kênh hiện tại của nó.
-    uint8_t mesh_channel = WiFi.channel();
-    if (mesh_channel == 0) mesh_channel = 1; // Fallback an toàn
+    // AP muc tieu co the nam khac kenh mesh, nen quet tat ca kenh 2.4 GHz.
+    int result = WiFi.scanNetworks(true, false, false, 200, 0);
 
-    // async=true, show_hidden=false, passive=false, max_ms_per_chan=80ms, channel=mesh_channel
-    // Chỉ quét 1 kênh tốn 80ms! Tổng cycle time giờ chỉ còn ~180ms.
-    int result = WiFi.scanNetworks(true, false, false, 80, mesh_channel);
-
-    if (result == WIFI_SCAN_RUNNING || result == WIFI_SCAN_FAILED) {
+    if (result == WIFI_SCAN_RUNNING) {
         // WIFI_SCAN_RUNNING (-1) = da bat dau async scan thanh cong
         _state = ScanState::SCANNING;
         return true;
@@ -60,6 +41,7 @@ bool WifiScanner::startScan() {
     }
 
     // Loi bat ngo
+    _retryAfter = millis() + 500;
     return false;
 }
 
@@ -83,6 +65,7 @@ bool WifiScanner::isResultReady() const {
         if (n == WIFI_SCAN_FAILED) {
             // Scan that bai, reset de thu lai
             const_cast<WifiScanner*>(this)->_state = ScanState::IDLE;
+            const_cast<WifiScanner*>(this)->_retryAfter = millis() + 500;
             WiFi.scanDelete();
         }
     }

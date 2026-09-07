@@ -32,7 +32,7 @@
 // Dinh dang: "xx:xx:xx:xx:xx:xx" (lowercase, co dau ':')
 // Cac AP nay la Access Point cua mang Wi-Fi ngoai (mang Station),
 // khong phai la Mesh Node ID. Lay tu: WiFi.BSSIDstr() khi AP dang chay.
-#define NUM_TARGET_BSSIDS  4
+#define NUM_TARGET_BSSIDS  6
 
 // Placeholder BSSIDs - THAY THE bang BSSID thuc te truoc khi nap firmware
 static const char* const TARGET_BSSIDS[NUM_TARGET_BSSIDS] = {
@@ -40,4 +40,6 @@ static const char* const TARGET_BSSIDS[NUM_TARGET_BSSIDS] = {
     "64:66:B3:5E:CF:E0",   // AP_02 - Thay BSSID thuc te
     "FC:7C:02:9F:D0:0B",   // AP_03 - Thay BSSID thuc te
     "70:4B:CA:5D:DC:E9",   // AP_04 - Thay BSSID thuc te
+    "58:2A:BD:D3:57:E1",   // AP_05 - Thay BSSID thuc te
+    "3C:8A:1F:D4:A0:DD"    //
 };

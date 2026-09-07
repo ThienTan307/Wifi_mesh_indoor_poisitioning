@@ -86,6 +86,7 @@ public:
 
 private:
     ScanState _state = ScanState::IDLE;
+    unsigned long _retryAfter = 0;
 
     // Chuan hoa BSSID: lowercase + trim
     static String normalizeBssid(const String& raw);
