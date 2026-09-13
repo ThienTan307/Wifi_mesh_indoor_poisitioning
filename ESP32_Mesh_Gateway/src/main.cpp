@@ -1,20 +1,4 @@
-﻿// ============================================================
-// ESP32_Mesh_Gateway - main.cpp
-// Chuc nang: Diem tap ket du lieu toan mang Mesh.
-//            Nhan JSON tu Tag (qua Mesh), day nguyen ban ra UART.
-//
-// GIAO THUC SERIAL:
-//   - Moi goi tin la 1 dong JSON ket thuc bang '\n'
-//   - Format: {"tag_id":"TAG_01","rssi":{"mac":-45,...}}
-//   - KHONG co bat ky ky tu rac nao truoc hoac sau JSON
-//   - PC doc COM port parse truc tiep, khong can xu ly them
-//
-// QUAN LY NHIEU SERIAL:
-//   - CORE_DEBUG_LEVEL=0 (platformio.ini): tat ESP-IDF debug log
-//   - mesh.setDebugMsgTypes(ERROR): tat painlessMesh log ra Serial
-//   - Gateway KHONG goi Serial.print() cho bat ky thong tin nao
-//     ngoai JSON payload
-// ============================================================
+﻿
 #include <Arduino.h>
 #include <painlessMesh.h>
 #include <ArduinoJson.h>
@@ -82,9 +66,9 @@ void onReceive(uint32_t from, String& msg) {
         return;  // Bo qua, khong in ra Serial
     }
 
-    // -- Kiem tra nhanh JSON co chua "tag_id" khong
+    // -- Kiem tra nhanh JSON co chua dinh danh Tag
     //    tranh gui du lieu khong lien quan (heartbeat, debug cua painlessMesh)
-    if (msg.indexOf("\"tag_id\"") == -1) {
+    if (msg.indexOf("\"tag_id\"") == -1 && msg.indexOf("\"i\"") == -1) {
         s_totalDropped++;
         return;
     }
