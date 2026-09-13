@@ -1,7 +1,4 @@
-﻿// ============================================================
-// EMA_filter.cpp - Cai dat bo loc EMA
-// Cong thuc: EMA_n = alpha * x_n + (1 - alpha) * EMA_(n-1)
-// ============================================================
+﻿
 #include "EMA_filter.h"
 
 EMAFilter::EMAFilter(float alpha) : _alpha(alpha) {}

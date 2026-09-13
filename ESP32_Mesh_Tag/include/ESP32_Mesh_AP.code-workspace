@@ -1,0 +1,19 @@
+{
+	"folders": [
+		{
+			"path": "../../ESP32_Mesh_AP"
+		},
+		{
+			"path": "../../ESP32_Mesh_Gateway"
+		},
+		{
+			"path": ".."
+		},
+		{
+			"path": "../../PC_Offline_Collector"
+		},
+		{
+			"path": "../../PC_Online_KNN"
+		}
+	]
+}
