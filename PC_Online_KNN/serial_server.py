@@ -1,33 +1,4 @@
-﻿"""
-serial_server.py
-----------------
-Python backend nhan du lieu RSSI tu ESP32_Mesh_Gateway qua cong Serial (COM),
-chay thuat toan WKNN de du doan vi tri, in ket qua ra terminal.
-
-Thay the hoan toan cho mqtt_server.py va knn_online.py.
-
-Luong du lieu:
-  [ESP32_Mesh_Tag] --(painlessMesh)--> [ESP32_Mesh_AP] --(painlessMesh)-->
-  [ESP32_Mesh_Gateway] --(Serial COM)--> [serial_server.py] --(WKNN)--> ket qua
-
-Format JSON nhan duoc tu Gateway (moi dong = 1 goi tin):
-  {"tag_id": "TAG_01", "rssi": {"aa:bb:cc:dd:ee:ff": -45.0, ...}}
-
-Dong bat dau bang "# " la comment (log cua Gateway), bo qua.
-
-Cach chay:
-  python serial_server.py --port COM5 --dataset ../PC_Offline_Collector/dataset_train.txt
-  python serial_server.py --port COM5 --k 5 --alpha 0.3
-
-Cac tham so:
-  --port     COM port noi voi ESP32_Mesh_Gateway (vi du: COM5, /dev/ttyUSB0)
-  --baud     Toc do UART (mac dinh: 115200, khop voi Gateway firmware)
-  --dataset  Duong dan toi file dataset_train.txt (tuong doi hoac tuyet doi)
-  --k        So hang xom K cho WKNN (mac dinh: 5)
-  --alpha    He so EMA cho lam muot RSSI (mac dinh: 0.3)
-"""
-
-import json
+﻿import json
 import argparse
 import sys
 import os
@@ -42,18 +13,18 @@ if _script_dir not in sys.path:
     sys.path.insert(0, _script_dir)
 
 try:
-    from knn_engine import EMAFilter, load_dataset, predict_wknn, normalize_bssid
+    from knn_engine import EMAFilter, load_dataset, predict_wknn, normalize_bssid, TARGET_BSSIDS
 except ImportError as e:
     print(f"[ERROR] Khong import duoc knn_engine: {e}")
     print("[ERROR] Dam bao file knn_engine.py co cung thu muc voi serial_server.py")
     sys.exit(1)
 
 # ── Cau hinh mac dinh ──────────────────────────────────────────────────────────
-DEFAULT_PORT    = "COM5"
+DEFAULT_PORT    = "COM19"
 DEFAULT_BAUD    = 115200
 DEFAULT_DATASET = "../PC_Offline_Collector/dataset_train.txt"
 DEFAULT_K       = 5
-DEFAULT_ALPHA   = 0.3
+DEFAULT_ALPHA   = 1.0
 
 
 def parse_args():
@@ -114,7 +85,18 @@ def parse_gateway_payload(raw_line: str) -> tuple[str, dict]:
     if not isinstance(data, dict):
         return "", {}
 
-    tag_id  = str(data.get("tag_id", "")).strip()
+    tag_id = str(data.get("i", data.get("tag_id", ""))).strip()
+
+    compact_rssi = data.get("r")
+    if isinstance(compact_rssi, list):
+        rssi_map = {}
+        for bssid, value in zip(TARGET_BSSIDS, compact_rssi):
+            try:
+                rssi_map[bssid] = float(value)
+            except (TypeError, ValueError):
+                rssi_map[bssid] = -100.0
+        return tag_id, rssi_map
+
     rssi_raw = data.get("rssi", {})
 
     if not isinstance(rssi_raw, dict):

@@ -7,286 +7,291 @@ import sys
 import os
 import queue
 import numpy as np
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
-import matplotlib.animation as animation
+import tkinter as tk
 
+# Import các hàm xử lý thuật toán từ engine của bạn
 from knn_engine import EMAFilter, parse_packet, load_dataset_auto, predict_wknn
 
-data_queue = queue.Queue()
+# --- CẤU HÌNH GIAO DIỆN TKINTER & LƯỚI Ô GẠCH ---
+CELL_SIZE = 30      
+COLS = 52           
+ROWS = 26           
 
-ROOMS = [
-    (0, -2.0, 50.4, 2.0, "Hành lang"),
-    (0, 0, 7.36 , 8.22 , "I301"),
-    (7.44, 0 , 3.53, 8.22,  "Cầu thang"),
-    (11.05, 0, 3.75, 8.22, "I302"),
-    (14.88, 0, 3.75, 8.22, "I303"),
-    (18.71, 0, 7.91, 8.22, "I304"),
-    (26.70, 0, 7.91, 8.22, "I305"),                           
-    (34.69, 0, 3.53, 8.22,  "Cầu thang"),
-    (38.30, 0, 8.07, 8.22, "I306"),
-    (46.45, 0, 3.95, 8.22, "WC")
-]
-BUILDING_WIDTH = 50
-BUILDING_HEIGHT = 8.22
+EXTRA_WIDTH_CM = 9
+EXTRA_WIDTH_PIXELS = int((EXTRA_WIDTH_CM / 2.54) * 96)
+
+TOTAL_WIDTH = COLS * CELL_SIZE + EXTRA_WIDTH_PIXELS
+TOTAL_HEIGHT = ROWS * CELL_SIZE
+
+# Quy đổi không gian thực (mét) sang không gian Pixel trên Canvas Tkinter
+BUILDING_WIDTH_M = 52 * 0.3
+BUILDING_HEIGHT_M = 26 * 0.3
 
 ACCESS_POINTS = [
-    ("AP-1", 1.20, 4.50),
-    ("AP-2", 11.40, 5.45),
-    ("AP-3", 15.25, 7.55),
-    ("AP-4", 28.20, 0.20),
-    ("AP-5", 21.00, 0.90),
-    ("AP-6", 40.00, 2.00)
+    ("AP-1", 12.90, 7.50),
+    ("AP-4", 4.80,  0.00),
+    ("AP-5", 13.20, 0.30),
+    ("AP-6", 5.1, 7.80)
 ]
 
-
-
-current_x = -10.0 
-current_y = -10.0
-target_x = -10.0
-target_y = -10.0
-current_room = "Đang chờ dữ liệu..."
+# Hàng đợi giao tiếp giữa luồng Serial và giao diện Tkinter
+data_queue = queue.Queue(maxsize=1)
 is_running = True
 
+# --- THUẬT TOÁN PARTICLE FILTER (BỘ LỌC HẠT) ---
+NUM_PARTICLES = 1000  
+rng = np.random.default_rng()
 
-path_x = []
-path_y = []
-MAX_PATH_LENGTH = 100  
+def pf_init(num_particles, width, height):
+    particles = np.zeros((num_particles, 4))
+    particles[:, 0] = rng.uniform(0, width, num_particles)
+    particles[:, 1] = rng.uniform(0, height, num_particles)
+    particles[:, 2] = rng.normal(0, 0.05, num_particles)
+    particles[:, 3] = rng.normal(0, 0.05, num_particles)
+    weights = np.ones(num_particles) / num_particles
+    return particles, weights
 
+def pf_predict(particles, std_pos=0.08, std_vel=0.02):
+    particles[:, 0] += particles[:, 2] + rng.normal(0, std_pos, len(particles))
+    particles[:, 1] += particles[:, 3] + rng.normal(0, std_pos, len(particles))
+    particles[:, 2] += rng.normal(0, std_vel, len(particles))
+    particles[:, 3] += rng.normal(0, std_vel, len(particles))
+    
+    particles[:, 0] = np.clip(particles[:, 0], 0, BUILDING_WIDTH_M)
+    particles[:, 1] = np.clip(particles[:, 1], 0, BUILDING_HEIGHT_M)
+    return particles
+
+def pf_update(particles, weights, z_x, z_y, sensor_std=2.5):
+    """Tăng sensor_std lên 2.5 giúp hạt ổn định hơn, tránh trôi trượt khi đứng yên."""
+    distances = np.hypot(particles[:, 0] - z_x, particles[:, 1] - z_y)
+    weights *= np.exp(-(distances ** 2) / (2 * sensor_std ** 2))
+    weights += 1e-300  
+    weights /= np.sum(weights)
+    return weights
+
+def pf_resample(particles, weights):
+    n = len(particles)
+    indices = rng.choice(n, size=n, p=weights)
+    particles[:] = particles[indices]
+    weights.fill(1.0 / n)
+    return particles, weights
+
+def pf_estimate(particles, weights):
+    est_x = np.average(particles[:, 0], weights=weights)
+    est_y = np.average(particles[:, 1], weights=weights)
+    return est_x, est_y
 
 def detect_esp32_port() -> str:
-    """Tu dong tim COM cua ESP32 dang ket noi voi may tinh."""
     ports = serial.tools.list_ports.comports()
     esp_ports = []
-
     for port_info in ports:
         device_info = " ".join((
             (port_info.description or "").lower(),
             (port_info.manufacturer or "").lower(),
             (port_info.product or "").lower(),
         ))
-        if any(marker in device_info for marker in (
-            "espressif", "cp210", "ch340", "ch341", "ch343"
-        )):
+        if any(marker in device_info for marker in ("espressif", "cp210", "ch340", "ch341", "ch343")):
             esp_ports.append(port_info)
-
     if len(esp_ports) == 1:
-        selected = esp_ports[0]
-        print(f"[AUTO] Da tim thay ESP32 tai {selected.device}: {selected.description}")
-        return selected.device
-
-    if len(esp_ports) > 1:
-        print("[ERROR] Tim thay nhieu thiet bi ESP32. Hay chi dinh --port COMx:")
-        for port_info in esp_ports:
-            print(f"   - {port_info.device}: {port_info.description}")
-    else:
-        print("[ERROR] Khong tu dong tim thay ESP32 qua USB.")
-        for port_info in ports:
-            print(f"   - {port_info.device}: {port_info.description}")
+        return esp_ports[0].device
     sys.exit(1)
 
-
-
-
-def serial_worker(port, baudrate, dataset_path, k_neighbors, alpha):
+# --- LUỒNG NỀN: ĐỌC SERIAL VÀ CHẠY WKNN ---
+def serial_worker(port, baudrate, dataset_path, k_neighbors):
     global is_running
-    print(f"[INFO] Khởi động luồng lấy dữ liệu qua Serial ({port} @ {baudrate})...")
+    print(f"[INFO] Khởi động luồng Serial ({port} @ {baudrate})...")
     try:
         ser = serial.Serial(port, baudrate, timeout=0.1)
     except Exception as e:
-        print(f"[ERROR] Không thể mở Serial port {port}: {e}")
+        print(f"[ERROR] Không thể mở Serial: {e}")
         is_running = False
         return
 
-    print(f"[INFO] Đang nạp dataset từ '{dataset_path}'...")
     dataset = load_dataset_auto(dataset_path)
     if not dataset:
-        print(f"[ERROR] Không có dữ liệu trong dataset!")
+        print("[ERROR] Dataset trống!")
         is_running = False
         return
 
-    # [FIX CỰC KỲ QUAN TRỌNG] LOẠI BỎ LỌC EMA KÉP
-    # Toán học của EMA: new = alpha * current + (1 - alpha) * old.
-    # Nếu alpha = 0.15 (bản cũ), 85% giá trị cũ được giữ lại -> mất 20 giây mới phản ứng!
-    # Vì Tag đã lọc EMA rất tốt ở firmware, PC sẽ nhận thẳng kết quả (alpha=1.0) để đảm bảo Realtime.
-    pc_ema_alpha = 1.0
-    ema_filter = EMAFilter(alpha=pc_ema_alpha)
-    print(f"[INFO] PC EMA bypass (alpha={pc_ema_alpha:.2f}) - Tin tưởng hoàn toàn data từ Tag")
+    # Phần cứng đã xử lý EMA, Python nhận thẳng dữ liệu
+    ema_filter = EMAFilter(alpha=1.0)
     
     while is_running:
         try:
             if ser.in_waiting:
                 line = ser.readline().decode('utf-8', errors='ignore').strip()
-                if not line:
-                    continue
-                
-                # Bỏ qua các dòng debug của ESP32
-                if line.startswith("=") or line.startswith("[") or line.startswith("mac:") or line.startswith("#"):
+                if not line or line.startswith("=") or line.startswith("[") or line.startswith("#"):
                     continue
                 
                 loc, rssi_map = parse_packet(line)
                 if not rssi_map:
                     continue
                     
-                # Áp dụng bộ lọc EMA
-                smoothed_rssi = {}
-                for bssid, rssi_val in rssi_map.items():
-                    smoothed_rssi[bssid] = ema_filter.update(bssid, rssi_val)
+                smoothed_rssi = {bssid: ema_filter.update(bssid, val) for bssid, val in rssi_map.items()}
 
-                # Dự đoán
                 predicted_room, confidence, neighbors, x_pred, y_pred = predict_wknn(
-                    current_rssi=smoothed_rssi,
-                    dataset=dataset,
-                    k=k_neighbors
+                    current_rssi=smoothed_rssi, dataset=dataset, k=k_neighbors
                 )
                 
                 if x_pred is not None and y_pred is not None:
+                    while not data_queue.empty():
+                        try:
+                            data_queue.get_nowait()
+                        except queue.Empty:
+                            break
                     data_queue.put((x_pred, y_pred, predicted_room, confidence))
-                    print(f"[SERIAL] Phòng: {predicted_room:20s} | Vị trí: X={x_pred:6.2f}m | Y={y_pred:6.2f}m | Độ tin cậy: {confidence:5.1f}%")
-                else:
-                    print(f"[SERIAL] Phòng: {predicted_room:20s} | Độ tin cậy: {confidence:5.1f}% (Chưa có tọa độ X/Y)")
-                    
             else:
                 time.sleep(0.01)
-                
-        except serial.SerialException:
-            print("\n[ERROR] Mất kết nối Serial.")
+        except Exception:
             is_running = False
             break
-        except Exception as e:
-            print(f"\n[ERROR] Lỗi luồng Serial: {e}")
-            is_running = False
-            break
-            
     ser.close()
-    is_running = False
 
-
-def plot_floor_plan(ax):
-    for x, y, w, h, name in ROOMS:
-        ax.add_patch(patches.Rectangle((x, y), w, h, linewidth=1.5,
-                                       edgecolor="black", facecolor="#f5f5f5", zorder=2))
-        ax.text(x + w / 2, y + h / 2, name, ha="center", va="center",
-                 fontsize=9, color="#999999", zorder=4)
+# --- LỚP GIAO DIỆN TKINTER ĐỒNG BỘ THUẬT TOÁN ---
+class PositioningApp:
+    def __init__(self, root, dataset_path, port, baud, k_val):
+        self.root = root
+        self.root.title(f"Real-time IPS Map - Tkinter ({COLS} x {EXTRA_WIDTH_CM} cm)")
         
-        # Vẽ các chấm lưới ảo (Grid points) như code cũ
-        step = 0.3
-        gx = np.arange(x + step/2, x + w, step)
-        gy = np.arange(y + step/2, y + h, step)
-        xx, yy = np.meshgrid(gx, gy)
-        ax.plot(xx, yy, marker='.', color="#a0aec0", markersize=2, linestyle='None', zorder=3)
+        self.canvas = tk.Canvas(root, width=TOTAL_WIDTH, height=TOTAL_HEIGHT, bg="white")
+        self.canvas.pack(fill=tk.BOTH, expand=True)
 
-def plot_access_points(ax):
-    for name, x, y in ACCESS_POINTS:
-        ax.plot(x, y, marker="^", markersize=10, color="#1d4ed8",
-                 markeredgecolor="black", zorder=4)
+        self.particles, self.weights = pf_init(NUM_PARTICLES, BUILDING_WIDTH_M, BUILDING_HEIGHT_M)
+        
+        self.current_x = -10.0
+        self.current_y = -10.0
+        
+        self.path_points = []
+        self.path_line_ids = []  # Lưu danh sách các ID đoạn thẳng của quỹ đạo
 
-def update_plot(frame, point_obj, text_obj, path_obj):
-    """Hàm này được FuncAnimation gọi liên tục để vẽ lại bản đồ"""
-    global current_x, current_y, target_x, target_y, current_room, path_x, path_y
-    
-    updated = False
-    # Lấy tất cả dữ liệu mới nhất từ queue
-    while not data_queue.empty():
-        try:
-            x, y, room, conf = data_queue.get_nowait()
-            target_x = x
-            target_y = y
-            current_room = f"{room} ({conf:.1f}%)"
-            updated = True
-        except queue.Empty:
-            break
-            
-    # Áp dụng thuật toán hồi lưu tuyến tính (Linear Interpolation / Lerp)
-    if target_x != -10.0 and target_y != -10.0:
-        if current_x == -10.0 and current_y == -10.0:
-            # Lần đầu có dữ liệu -> dịch chuyển ngay lập tức
-            current_x = target_x
-            current_y = target_y
+        self.draw_grid()
+        self.draw_access_points()
+
+        self.user_point_id = self.canvas.create_oval(0, 0, 0, 0, fill="red", outline="black")
+        self.text_id = self.canvas.create_text(0, 0, text="Đang chờ dữ liệu...", anchor=tk.S, fill="red", font=("Arial", 9, "bold"))
+
+        self.t = threading.Thread(target=serial_worker, args=(port, baud, dataset_path, k_val))
+        self.t.daemon = True
+        self.t.start()
+
+        self.update_gui()
+
+    def draw_grid(self):
+        for c in range(COLS + 1):
+            x = c * CELL_SIZE
+            self.canvas.create_line(x, 0, x, TOTAL_HEIGHT, fill="#d3d3d3")
+        self.canvas.create_line(COLS * CELL_SIZE, 0, COLS * CELL_SIZE, TOTAL_HEIGHT, fill="red", width=2)
+        self.canvas.create_line(TOTAL_WIDTH, 0, TOTAL_WIDTH, TOTAL_HEIGHT, fill="blue", width=2)
+        for r in range(ROWS + 1):
+            y = r * CELL_SIZE
+            self.canvas.create_line(0, y, TOTAL_WIDTH, y, fill="#d3d3d3")
+
+    def draw_access_points(self):
+        for name, x_m, y_m in ACCESS_POINTS:
+            px, py = self.m_to_pixel(x_m, y_m)
+            size = 6
+            points = [
+                px, py - size,      
+                px - size, py + size, 
+                px + size, py + size  
+            ]
+            self.canvas.create_polygon(points, fill="#1d4ed8", outline="black")
+            self.canvas.create_text(px, py + size + 4, text=name, fill="#1d4ed8", font=("Arial", 8, "bold"))
+
+    def m_to_pixel(self, x_m, y_m):
+        px = (x_m / BUILDING_WIDTH_M) * (COLS * CELL_SIZE)
+        py = (y_m / BUILDING_HEIGHT_M) * TOTAL_HEIGHT  
+        return px, py
+
+    def update_gui(self):
+        global is_running
+        updated = False
+        target_x, target_y, room_str, conf_val = None, None, "", 0.0
+
+        while not data_queue.empty():
+            try:
+                target_x, target_y, room_str, conf_val = data_queue.get_nowait()
+                updated = True
+            except queue.Empty:
+                break
+
+        if updated and target_x is not None:
+            if self.current_x == -10.0:
+                self.current_x = target_x
+                self.current_y = target_y
+                self.particles[:, 0] = np.random.normal(target_x, 0.5, NUM_PARTICLES)
+                self.particles[:, 1] = np.random.normal(target_y, 0.5, NUM_PARTICLES)
+            else:
+                # Giới hạn vận tốc di chuyển tối đa để tránh trôi trượt khi đứng yên
+                max_step_m = 1.5 
+                dist_jump = np.hypot(target_x - self.current_x, target_y - self.current_y)
+                if dist_jump > max_step_m:
+                    target_x = self.current_x + (target_x - self.current_x) * (max_step_m / dist_jump)
+                    target_y = self.current_y + (target_y - self.current_y) * (max_step_m / dist_jump)
+
+                self.particles = pf_predict(self.particles)
+                self.weights = pf_update(self.particles, self.weights, target_x, target_y)
+                self.current_x, self.current_y = pf_estimate(self.particles, self.weights)
+                self.particles, self.weights = pf_resample(self.particles, self.weights)
+
+            # --- VẼ QUỸ ĐẠO (ĐƯỜNG PATH) ---
+            px, py = self.m_to_pixel(self.current_x, self.current_y)
+            # Giảm độ nhạy xuống 1 pixel để vẽ đường nhạy hơn
+            if not self.path_points or (abs(self.path_points[-1][0] - px) > 1.0 or abs(self.path_points[-1][1] - py) > 1.0):
+                self.path_points.append((px, py))
+                
+                # Nối điểm cũ với điểm mới bằng một đoạn thẳng
+                if len(self.path_points) > 1:
+                    p1 = self.path_points[-2]
+                    p2 = self.path_points[-1]
+                    line_segment = self.canvas.create_line(p1[0], p1[1], p2[0], p2[1], fill="#3b82f6", width=2)
+                    self.path_line_ids.append(line_segment)
+
+                # Giới hạn chiều dài đường vẽ (tối đa 100 điểm)
+                if len(self.path_points) > 100:
+                    self.path_points.pop(0)
+                    if self.path_line_ids:
+                        old_line = self.path_line_ids.pop(0)
+                        self.canvas.delete(old_line)
+
+        # --- CẬP NHẬT GIAO DIỆN HIỂN THỊ ĐIỂM ĐỎ ---
+        if self.current_x != -10.0:
+            px, py = self.m_to_pixel(self.current_x, self.current_y)
+            self.canvas.coords(self.user_point_id, px - 6, py - 6, px + 6, py + 6)
+            self.canvas.coords(self.text_id, px, py - 10)
+            self.canvas.itemconfig(self.text_id, text=f"{room_str} ({conf_val:.1f}%)\n({self.current_x:.1f}m, {self.current_y:.1f}m)")
+
+        if is_running:
+            self.root.after(50, self.update_gui)
         else:
-            # [FIX] Tăng tốc độ dịch chuyển mượt trên bản đồ GUI
-            # Animation interval = 50ms, alpha_smooth = 0.5 nghĩa là di chuyển 50% quãng đường mỗi 50ms
-            # -> Về đích chỉ trong ~2-3 frame (100-150ms). Rất nhanh và mượt.
-            alpha_smooth = 0.5
-            current_x += (target_x - current_x) * alpha_smooth
-            current_y += (target_y - current_y) * alpha_smooth
-            
-        # Chỉ lưu điểm vào đường đi nếu nó di chuyển một khoảng nhất định
-        if len(path_x) == 0 or (abs(path_x[-1] - current_x) > 0.02 or abs(path_y[-1] - current_y) > 0.02):
-            path_x.append(current_x)
-            path_y.append(current_y)
-            if len(path_x) > MAX_PATH_LENGTH:
-                path_x.pop(0)
-                path_y.pop(0)
-        updated = True
-            
-    if updated or len(path_x) > 0:
-        path_obj.set_data(path_x, path_y)
-        point_obj.set_data([current_x], [current_y])
-        text_obj.set_position((current_x, current_y + 0.4))
-        text_obj.set_text(f"{current_room}\n({current_x:.1f}, {current_y:.1f})")
-    
-    return path_obj, point_obj, text_obj
+            self.root.quit()
 
 def main():
-    global is_running
-    
-    parser = argparse.ArgumentParser(description="WiFi Real-time Positioning Map")
-    parser.add_argument("--port", default=None, help="COM cua ESP32 (bo trong de tu dong tim)")
+    parser = argparse.ArgumentParser(description="Tkinter Real-time Positioning Map")
+    parser.add_argument("--port", default=None, help="COM port của ESP32")
     parser.add_argument("--baud", default=115200, type=int, help="Baudrate")
-    parser.add_argument("--dataset", default="../PC_Offline_Collector/dataset_train.txt", help="File dataset")
+    default_dataset = os.path.abspath(os.path.join(
+        os.path.dirname(__file__), "..", "PC_Offline_Collector", "dataset_train.txt"
+    ))
+    parser.add_argument("--dataset", default=default_dataset, help="File dataset")
     parser.add_argument("--k", default=5, type=int, help="Số điểm K")
-    parser.add_argument("--alpha", default=0.3, type=float, help="Lọc EMA")
     args = parser.parse_args()
 
-    if args.port is None:
-        args.port = detect_esp32_port()
+    if not os.path.isabs(args.dataset):
+        args.dataset = os.path.abspath(os.path.join(os.path.dirname(__file__), args.dataset))
 
-    # 1. Khởi động luồng lấy dữ liệu ngầm (Serial)
-    t = threading.Thread(target=serial_worker, args=(args.port, args.baud, args.dataset, args.k, args.alpha))
+    port = args.port if args.port else detect_esp32_port()
+
+    root = tk.Tk()
+    app = PositioningApp(root, args.dataset, port, args.baud, args.k)
     
-    t.daemon = True
-    t.start()
-
-    time.sleep(1) 
-    if not is_running:
-        print("Không thể khởi động do lỗi Serial hoặc Dataset.")
-        sys.exit(1)
-
-    
-    fig, ax = plt.subplots(figsize=(15, 4))
-    
-    plot_floor_plan(ax)
-    plot_access_points(ax)
-
-
-    path_line, = ax.plot([], [], '-', color='#3b82f6', linewidth=2.5, alpha=0.6, zorder=9)
-
-  
-    user_point, = ax.plot([], [], 'ro', markersize=10, markeredgecolor='black', zorder=10)
-    user_text = ax.text(0, 0, '', ha='center', va='bottom', fontsize=9, 
-                        color='red', fontweight='bold', zorder=11,
-                        bbox=dict(facecolor='white', alpha=0.8, edgecolor='none', pad=1))
-
-    ax.set_xlim(-1, BUILDING_WIDTH + 1)
-    ax.set_ylim(-3, BUILDING_HEIGHT + 1)
-    ax.set_aspect("equal")
-    ax.set_title("Bản đồ Mặt bằng và Điểm khảo sát (Grid Map)")
-    ax.grid(True, linestyle=":", linewidth=0.4, alpha=0.4)
-
-
-    ani = animation.FuncAnimation(fig, update_plot, fargs=(user_point, user_text, path_line), 
-                                  interval=50, blit=True, cache_frame_data=False)
-
-    plt.tight_layout()
     try:
-        plt.show()
+        root.mainloop()
     except KeyboardInterrupt:
         pass
     
-    print("\n[INFO] Đang đóng hệ thống...")
+    global is_running
     is_running = False
-    t.join(timeout=2)
 
 if __name__ == "__main__":
     main()
