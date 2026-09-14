@@ -5,6 +5,8 @@ import serial.tools.list_ports
 import time
 import argparse
 import sys
+import statistics  # Thêm thư viện này để tính Median
+from collections import defaultdict
 
 PARENT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 KNN_DIR    = os.path.join(PARENT_DIR, "PC_Online_KNN")
@@ -21,20 +23,20 @@ except ImportError:
 DEFAULT_PORT    = None
 DEFAULT_BAUD    = 115200
 DEFAULT_OUTPUT  = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset_train.txt")
-DEFAULT_SAMPLES = 50
+DEFAULT_SAMPLES = 20
 
-# Cấu hình bước nhảy lưới thu thập (Ví dụ: cách nhau 4 ô)
+
 CELL_SIZE_M = 0.3      
-STEP_CELLS  = 4        
+STEP_CELLS  = 4
 MAX_COLS    = 52
 MAX_ROWS    = 26
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Auto Grid WiFi Fingerprint Collector with Skip Feature")
+    parser = argparse.ArgumentParser(description="Auto Grid WiFi Fingerprint Collector with Kalman & Median Aggregation")
     parser.add_argument("--port", default=DEFAULT_PORT, help="COM port của ESP32")
     parser.add_argument("--baud", default=DEFAULT_BAUD, type=int, help="Baud rate")
-    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="File dataset đầu ra")
-    parser.add_argument("--samples", default=DEFAULT_SAMPLES, type=int, help="Số mẫu mỗi điểm")
+    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="File dataset đầu ra (.txt)")
+    parser.add_argument("--samples", default=DEFAULT_SAMPLES, type=int, help="Số mẫu thu thập mỗi điểm để lọc nhiễu")
     return parser.parse_args()
 
 def parse_mesh_json(line: str) -> dict | None:
@@ -87,6 +89,37 @@ def generate_zigzag_grid_route():
             route.append((x_meters, y_meters, f"Cell_C{c}_R{r}"))
     return route
 
+# =====================================================================
+# THÊM HÀM KALMAN FILTER 1D TẠI ĐÂY
+# =====================================================================
+def kalman_filter_1d(measurements, Q=1e-4, R=0.1):
+    """
+    Lọc nhiễu mảng giá trị RSSI bằng Kalman 1 chiều.
+    - Q: Nhiễu hệ thống.
+    - R: Nhiễu đo lường (môi trường).
+    """
+    if not measurements:
+        return []
+    
+    x_est = measurements[0]
+    P = 1.0
+    
+    filtered_rssi = []
+    for z in measurements:
+        # Predict
+        x_pred = x_est
+        P_pred = P + Q
+        
+        # Update
+        K = P_pred / (P_pred + R)
+        x_est = x_pred + K * (z - x_pred)
+        P = (1 - K) * P_pred
+        
+        filtered_rssi.append(x_est)
+        
+    return filtered_rssi
+# =====================================================================
+
 def main():
     args = parse_args()
     
@@ -109,7 +142,7 @@ def main():
         sys.exit(1)
 
     route = generate_zigzag_grid_route()
-    print(f"\n[INFO] Đã tạo lộ trình tự động gồm {len(route)} điểm lấy mẫu (Zic-zac grid).")
+    print(f"\n[INFO] Đã tạo lộ trình tự động gồm {len(route)} điểm lấy mẫu (Mỗi điểm gom {args.samples} mẫu).")
     print("---------------------------------------------------------------------")
     print(" HƯỚNG DẪN:")
     print(" - Nhấn ENTER để bắt đầu thu thập mẫu tại vị trí hiện tại.")
@@ -122,18 +155,21 @@ def main():
 
     try:
         with open(args.output, "a", encoding="utf-8") as f:
-            for idx, (x_val, y_val, room_name) in enumerate(route, 1):
-                print(f"\n>>> [ĐIỂM {idx}/{len(route)}] Di chuyển đến: X={x_val}m, Y={y_val}m ({room_name})")
+            for idx, (x_val, y_val, toa_do) in enumerate(route, 1):
+                print(f"\n>>> [ĐIỂM {idx}/{len(route)}] Di chuyển đến: X={x_val}m, Y={y_val}m ({toa_do})")
                 
                 try:
                     input("    -> Bấm ENTER khi đã sẵn sàng (hoặc CTRL+C để bỏ qua vị trí này)...")
                 except KeyboardInterrupt:
-                    print(f"\n    [SKIP] Bỏ qua điểm {room_name} do có vật cản. Chuyển sang điểm kế tiếp!")
-                    continue  # Nhảy ngay sang vòng lặp tiếp theo của route
+                    print(f"\n    [SKIP] Bỏ qua điểm {toa_do} do có vật cản. Chuyển sang điểm kế tiếp!")
+                    continue  
 
                 ser.reset_input_buffer()
+                collected_rssi = defaultdict(list)
                 count = 0
                 
+                print(f"    [INFO] Đang thu thập {args.samples} mẫu liên tục...")
+
                 try:
                     while count < args.samples:
                         raw = ser.readline()
@@ -148,23 +184,45 @@ def main():
                         if not rssi_map:
                             continue
                         
+                        for bssid, rssi_val in rssi_map.items():
+                            collected_rssi[bssid].append(rssi_val)
+                        
+                        count += 1
+                        print(f"    [PROGRESS] Đã thu thập {count}/{args.samples} mẫu...", end="\r")
+                    
+                    print() 
+
+                    if count > 0 and collected_rssi:
+                        
+                        # =====================================================
+                        # THAY ĐỔI: Lọc Kalman và tính Trung vị (Median)
+                        # =====================================================
+                        processed_rssi_map = {}
+                        for bssid, rssi_list in collected_rssi.items():
+                            if rssi_list:
+                                # 1. Lọc nhiễu chuỗi mẫu bằng Kalman
+                                smoothed_list = kalman_filter_1d(rssi_list, Q=1e-4, R=0.1)
+                                
+                                # 2. Lấy Trung vị (Median) thay vì Mean
+                                median_val = statistics.median(smoothed_list)
+                                processed_rssi_map[bssid] = round(median_val, 2)
+                        # =====================================================
+
                         record = {
-                            "room" : room_name,
+                            "room"    : toa_do,
                             "x"    : x_val,
                             "y"    : y_val,
-                            "floor": 1,
-                            "aps"  : rssi_map,
+                            "aps"  : processed_rssi_map, # Sử dụng dữ liệu đã lọc
                         }
+                        
                         f.write(json.dumps(record, ensure_ascii=False) + "\n")
                         f.flush()
-                        count += 1
-                        print(f"    [PROGRESS] Đã lưu {count}/{args.samples} mẫu...", end="\r")
-                    
-                    print(f"\n    [XONG] Hoàn thành điểm {room_name}!")
+                        print(f"    [XONG] Đã lọc Kalman, tính Trung vị và ghi vân tay chuẩn cho điểm {toa_do}!")
+                    else:
+                        print(f"    [WARN] Không thu thập được dữ liệu hợp lệ tại điểm {toa_do}.")
 
                 except KeyboardInterrupt:
-                    # Nếu đang thu mẫu mà vướng vật cản/muốn dừng giữa chừng điểm này
-                    print(f"\n    [SKIP] Hủy thu thập điểm {room_name} do vướng vật cản. Chuyển sang điểm tiếp theo.")
+                    print(f"\n    [SKIP] Hủy thu thập điểm {toa_do} giữa chừng. Chuyển sang điểm tiếp theo.")
                     continue  
 
     except SystemExit:
@@ -172,7 +230,7 @@ def main():
     finally:
         if ser.is_open:
             ser.close()
-        print("\n[INFO] Đã đóng kết nối Serial. Quá trình thu thập kết thúc.")
+        print("\n[INFO] Đã đóng kết nối Serial. Quá trình thu thập hoàn tất.")
 
 if __name__ == "__main__":
     main()
