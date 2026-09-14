@@ -2,6 +2,7 @@ import math
 import json
 import os
 from collections import defaultdict, Counter
+import numpy as np # Bổ sung numpy cho Particle Filter
 
 TARGET_BSSIDS = (
     "14:63:93:8C:FA:6D",   
@@ -23,28 +24,6 @@ def normalize_bssid(raw_bssid: str | None) -> str:
         if all(len(p) in (2, 1) for p in parts):
             value = ":".join(parts)
     return value.strip()
-
-class EMAFilter:
-    """Bộ lọc Trung bình Động Lũy thừa (Exponential Moving Average) cho RSSI."""
-    def __init__(self, alpha: float = 1.0):
-        self.alpha = alpha
-        self._state: dict[str, float] = {}
-
-    def update(self, bssid: str, rssi: float) -> float:
-        bssid_lower = bssid.strip().lower()
-        
-        if rssi <= -99.0:
-            return self._state.get(bssid_lower, rssi)
-
-        if bssid_lower not in self._state:
-            self._state[bssid_lower] = rssi
-        else:
-            self._state[bssid_lower] = self.alpha * rssi + (1.0 - self.alpha) * self._state[bssid_lower]
-        return self._state[bssid_lower]
-
-    def reset(self):
-        self._state.clear()
-
 
 def parse_packet(raw_line: str) -> tuple[str, dict[str, float]]:
     if not raw_line or not isinstance(raw_line, str):
@@ -161,7 +140,7 @@ def load_dataset(filepath: str) -> list[dict]:
                 if line.startswith("{") and line.endswith("}"):
                     try:
                         obj = json.loads(line)
-                        room = str(obj.get("room", "") or obj.get("location", "")).strip()
+                        room = str(obj.get("room", "") or obj.get("Room", "") or obj.get("location", "")).strip()
                         aps = obj.get("aps", {})
                         if not room or not aps:
                             continue
@@ -209,7 +188,7 @@ def load_dataset_v2(filepath: str) -> list[dict]:
                     continue
                 try:
                     obj = json.loads(line)
-                    room = str(obj.get("room", "") or obj.get("location", "")).strip()
+                    room = str(obj.get("room", "") or obj.get("Room", "") or obj.get("location", "")).strip()
                     aps = obj.get("aps", {})
                     if not room or not aps:
                         continue
@@ -278,7 +257,6 @@ def euclidean_distance(current_rssi: dict[str, float], train_point: dict, missin
         diff = current_rssi[bssid] - train_rssi[bssid]
         dist_sq += diff * diff
 
-    # Giảm trọng số phạt hoặc bỏ qua symmetric_difference nếu các AP quét không đồng đều
     missing_aps = current_aps.symmetric_difference(train_aps)
     for bssid in missing_aps:
         dist_sq += (missing_penalty ** 2)
@@ -322,16 +300,16 @@ def interpolate_coordinates(
 def predict_wknn(current_rssi: dict[str, float],
                  dataset: list[dict],
                  k: int = 5,
-                 sigma: float = 15.0) -> tuple[str, float, list[dict], float | None, float | None]:
+                 sigma: float = 15.0) -> tuple[list[dict], float | None, float | None]:
     if not dataset or not current_rssi:
-        return "Chưa xác định", 0.0, [], None, None
+        return [], None, None
 
     distances = []
     for point in dataset:
         d = euclidean_distance(current_rssi, point)
         distances.append({
             "distance": d,
-            "location": point["location"],
+            "location": point.get("location", "N/A"),
             "x": point.get("x"),
             "y": point.get("y"),
             "floor": point.get("floor")
@@ -340,37 +318,22 @@ def predict_wknn(current_rssi: dict[str, float],
     distances.sort(key=lambda x: x["distance"])
     k_neighbors = distances[:min(k, len(distances))]
 
-    room_weights = defaultdict(float)
-    total_weight = 0.0
+    # Tính toán trực tiếp tọa độ X, Y dựa trên K hàng xóm (không dự đoán phòng)
+    x_pred, y_pred = interpolate_coordinates(k_neighbors, sigma=sigma)
 
-    for item in k_neighbors:
-        w = math.exp(- (item["distance"] ** 2) / (sigma ** 2))
-        room_weights[item["location"]] += w
-        total_weight += w
-
-    if total_weight <= 0:
-        return "Chưa xác định", 0.0, k_neighbors, None, None
-
-    best_room = max(room_weights.items(), key=lambda x: x[1])[0]
-    confidence = (room_weights[best_room] / total_weight) * 100.0
-
-    filtered_neighbors = [nb for nb in k_neighbors if nb["location"] == best_room]
-    x_pred, y_pred = interpolate_coordinates(filtered_neighbors, sigma=sigma)
-
-    return best_room, round(confidence, 1), k_neighbors, x_pred, y_pred
+    return k_neighbors, x_pred, y_pred
 
 
-def print_prediction(predicted_room: str, confidence: float,
-                     neighbors: list[dict] | None = None,
+def print_prediction(neighbors: list[dict] | None = None,
                      x_pred: float | None = None,
                      y_pred: float | None = None) -> None:
     try:
         nb_count = len(neighbors) if neighbors else 0
-        print(f"[PREDICTION] Room: {predicted_room} | Confidence: {confidence:5.1f}% | Neighbors: {nb_count}")
+        print(f"[PREDICTION] Dựa trên {nb_count} điểm hàng xóm gần nhất:")
         if x_pred is not None and y_pred is not None:
             print(f"[POSITION]   X: {x_pred:.4f} m | Y: {y_pred:.4f} m")
         else:
-            print(f"[POSITION]   Không có tọa độ (fingerprint chưa có X/Y)")
+            print(f"[POSITION]   Không có tọa độ (dataset chưa có X/Y)")
         if neighbors:
             for n in neighbors:
                 loc = n.get("location", "?")
@@ -381,3 +344,51 @@ def print_prediction(predicted_room: str, confidence: float,
                 print(f"  - {loc:25s}  dist={dist:.3f}{coord_str}")
     except Exception as e:
         print(f"[PREDICTION ERROR] Không thể in kết quả: {e}")
+
+# --- THUẬT TOÁN PARTICLE FILTER (Được chuyển từ Tkinter sang Engine) ---
+class ParticleFilter:
+    def __init__(self, num_particles: int, width: float, height: float):
+        self.num_particles = num_particles
+        self.width = width
+        self.height = height
+        self.rng = np.random.default_rng()
+        self.particles, self.weights = self._init_particles()
+        
+    def _init_particles(self):
+        particles = np.zeros((self.num_particles, 4))
+        particles[:, 0] = self.rng.uniform(0, self.width, self.num_particles)
+        particles[:, 1] = self.rng.uniform(0, self.height, self.num_particles)
+        particles[:, 2] = self.rng.normal(0, 0.05, self.num_particles)
+        particles[:, 3] = self.rng.normal(0, 0.05, self.num_particles)
+        weights = np.ones(self.num_particles) / self.num_particles
+        return particles, weights
+
+    def predict(self, std_pos=0.00, std_vel=0.00):
+        self.particles[:, 0] += self.particles[:, 2] + self.rng.normal(0, std_pos, self.num_particles)
+        self.particles[:, 1] += self.particles[:, 3] + self.rng.normal(0, std_pos, self.num_particles)
+        self.particles[:, 2] += self.rng.normal(0, std_vel, self.num_particles)
+        self.particles[:, 3] += self.rng.normal(0, std_vel, self.num_particles)
+        
+        self.particles[:, 0] = np.clip(self.particles[:, 0], 0, self.width)
+        self.particles[:, 1] = np.clip(self.particles[:, 1], 0, self.height)
+
+    def update(self, z_x: float, z_y: float, sensor_std: float = 5.0):
+        distances = np.hypot(self.particles[:, 0] - z_x, self.particles[:, 1] - z_y)
+        self.weights *= np.exp(-(distances ** 2) / (2 * sensor_std ** 2))
+        self.weights += 1e-300  
+        self.weights /= np.sum(self.weights)
+
+    def resample(self):
+        indices = self.rng.choice(self.num_particles, size=self.num_particles, p=self.weights)
+        self.particles[:] = self.particles[indices]
+        self.weights.fill(1.0 / self.num_particles)
+
+    def estimate(self):
+        est_x = np.average(self.particles[:, 0], weights=self.weights)
+        est_y = np.average(self.particles[:, 1], weights=self.weights)
+        return est_x, est_y
+        
+    def reset_around(self, x: float, y: float, spread: float = 0.5):
+        self.particles[:, 0] = np.random.normal(x, spread, self.num_particles)
+        self.particles[:, 1] = np.random.normal(y, spread, self.num_particles)
+        self.weights.fill(1.0 / self.num_particles)

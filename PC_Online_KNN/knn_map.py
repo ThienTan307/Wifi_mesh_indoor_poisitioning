@@ -9,10 +9,10 @@ import queue
 import numpy as np
 import tkinter as tk
 
-# Import các hàm xử lý thuật toán từ engine của bạn
-from knn_engine import EMAFilter, parse_packet, load_dataset_auto, predict_wknn
 
-# --- CẤU HÌNH GIAO DIỆN TKINTER & LƯỚI Ô GẠCH ---
+from knn_engine import parse_packet, load_dataset_auto, predict_wknn, ParticleFilter
+
+
 CELL_SIZE = 30      
 COLS = 52           
 ROWS = 26           
@@ -37,49 +37,7 @@ ACCESS_POINTS = [
 # Hàng đợi giao tiếp giữa luồng Serial và giao diện Tkinter
 data_queue = queue.Queue(maxsize=1)
 is_running = True
-
-# --- THUẬT TOÁN PARTICLE FILTER (BỘ LỌC HẠT) ---
-NUM_PARTICLES = 1000  
-rng = np.random.default_rng()
-
-def pf_init(num_particles, width, height):
-    particles = np.zeros((num_particles, 4))
-    particles[:, 0] = rng.uniform(0, width, num_particles)
-    particles[:, 1] = rng.uniform(0, height, num_particles)
-    particles[:, 2] = rng.normal(0, 0.05, num_particles)
-    particles[:, 3] = rng.normal(0, 0.05, num_particles)
-    weights = np.ones(num_particles) / num_particles
-    return particles, weights
-
-def pf_predict(particles, std_pos=0.08, std_vel=0.02):
-    particles[:, 0] += particles[:, 2] + rng.normal(0, std_pos, len(particles))
-    particles[:, 1] += particles[:, 3] + rng.normal(0, std_pos, len(particles))
-    particles[:, 2] += rng.normal(0, std_vel, len(particles))
-    particles[:, 3] += rng.normal(0, std_vel, len(particles))
-    
-    particles[:, 0] = np.clip(particles[:, 0], 0, BUILDING_WIDTH_M)
-    particles[:, 1] = np.clip(particles[:, 1], 0, BUILDING_HEIGHT_M)
-    return particles
-
-def pf_update(particles, weights, z_x, z_y, sensor_std=2.5):
-    """Tăng sensor_std lên 2.5 giúp hạt ổn định hơn, tránh trôi trượt khi đứng yên."""
-    distances = np.hypot(particles[:, 0] - z_x, particles[:, 1] - z_y)
-    weights *= np.exp(-(distances ** 2) / (2 * sensor_std ** 2))
-    weights += 1e-300  
-    weights /= np.sum(weights)
-    return weights
-
-def pf_resample(particles, weights):
-    n = len(particles)
-    indices = rng.choice(n, size=n, p=weights)
-    particles[:] = particles[indices]
-    weights.fill(1.0 / n)
-    return particles, weights
-
-def pf_estimate(particles, weights):
-    est_x = np.average(particles[:, 0], weights=weights)
-    est_y = np.average(particles[:, 1], weights=weights)
-    return est_x, est_y
+NUM_PARTICLES = 1000
 
 def detect_esp32_port() -> str:
     ports = serial.tools.list_ports.comports()
@@ -113,7 +71,6 @@ def serial_worker(port, baudrate, dataset_path, k_neighbors):
         is_running = False
         return
 
-    # Phần cứng đã xử lý EMA, Python nhận thẳng dữ liệu
     ema_filter = EMAFilter(alpha=1.0)
     
     while is_running:
@@ -129,7 +86,7 @@ def serial_worker(port, baudrate, dataset_path, k_neighbors):
                     
                 smoothed_rssi = {bssid: ema_filter.update(bssid, val) for bssid, val in rssi_map.items()}
 
-                predicted_room, confidence, neighbors, x_pred, y_pred = predict_wknn(
+                neighbors, x_pred, y_pred = predict_wknn(
                     current_rssi=smoothed_rssi, dataset=dataset, k=k_neighbors
                 )
                 
@@ -139,7 +96,7 @@ def serial_worker(port, baudrate, dataset_path, k_neighbors):
                             data_queue.get_nowait()
                         except queue.Empty:
                             break
-                    data_queue.put((x_pred, y_pred, predicted_room, confidence))
+                    data_queue.put((x_pred, y_pred))
             else:
                 time.sleep(0.01)
         except Exception:
@@ -147,7 +104,7 @@ def serial_worker(port, baudrate, dataset_path, k_neighbors):
             break
     ser.close()
 
-# --- LỚP GIAO DIỆN TKINTER ĐỒNG BỘ THUẬT TOÁN ---
+# --- LỚP GIAO DIỆN TKINTER ---
 class PositioningApp:
     def __init__(self, root, dataset_path, port, baud, k_val):
         self.root = root
@@ -156,13 +113,14 @@ class PositioningApp:
         self.canvas = tk.Canvas(root, width=TOTAL_WIDTH, height=TOTAL_HEIGHT, bg="white")
         self.canvas.pack(fill=tk.BOTH, expand=True)
 
-        self.particles, self.weights = pf_init(NUM_PARTICLES, BUILDING_WIDTH_M, BUILDING_HEIGHT_M)
+        # Khởi tạo đối tượng Particle Filter từ Engine
+        self.pf = ParticleFilter(NUM_PARTICLES, BUILDING_WIDTH_M, BUILDING_HEIGHT_M)
         
         self.current_x = -10.0
         self.current_y = -10.0
         
         self.path_points = []
-        self.path_line_ids = []  # Lưu danh sách các ID đoạn thẳng của quỹ đạo
+        self.path_line_ids = []
 
         self.draw_grid()
         self.draw_access_points()
@@ -206,11 +164,11 @@ class PositioningApp:
     def update_gui(self):
         global is_running
         updated = False
-        target_x, target_y, room_str, conf_val = None, None, "", 0.0
+        target_x, target_y = None, None
 
         while not data_queue.empty():
             try:
-                target_x, target_y, room_str, conf_val = data_queue.get_nowait()
+                target_x, target_y = data_queue.get_nowait()
                 updated = True
             except queue.Empty:
                 break
@@ -219,47 +177,46 @@ class PositioningApp:
             if self.current_x == -10.0:
                 self.current_x = target_x
                 self.current_y = target_y
-                self.particles[:, 0] = np.random.normal(target_x, 0.5, NUM_PARTICLES)
-                self.particles[:, 1] = np.random.normal(target_y, 0.5, NUM_PARTICLES)
+                self.pf.reset_around(target_x, target_y)
             else:
-                # Giới hạn vận tốc di chuyển tối đa để tránh trôi trượt khi đứng yên
-                max_step_m = 1.5 
                 dist_jump = np.hypot(target_x - self.current_x, target_y - self.current_y)
-                if dist_jump > max_step_m:
-                    target_x = self.current_x + (target_x - self.current_x) * (max_step_m / dist_jump)
-                    target_y = self.current_y + (target_y - self.current_y) * (max_step_m / dist_jump)
+                
+                MIN_MOVE_THRESHOLD = 0.1  
+                MAX_STEP_M = 1.5          
+                
+                if dist_jump < MIN_MOVE_THRESHOLD:
+                    target_y = self.current_y
+                elif dist_jump > MAX_STEP_M:
+                    target_x = self.current_x + (target_x - self.current_x) * (MAX_STEP_M / dist_jump)
+                    target_y = self.current_y + (target_y - self.current_y) * (MAX_STEP_M / dist_jump)
 
-                self.particles = pf_predict(self.particles)
-                self.weights = pf_update(self.particles, self.weights, target_x, target_y)
-                self.current_x, self.current_y = pf_estimate(self.particles, self.weights)
-                self.particles, self.weights = pf_resample(self.particles, self.weights)
-
-            # --- VẼ QUỸ ĐẠO (ĐƯỜNG PATH) ---
+                # Sử dụng ParticleFilter object
+                self.pf.predict()
+                self.pf.update(target_x, target_y)
+                self.current_x, self.current_y = self.pf.estimate()
+                self.pf.resample()
+                
             px, py = self.m_to_pixel(self.current_x, self.current_y)
-            # Giảm độ nhạy xuống 1 pixel để vẽ đường nhạy hơn
             if not self.path_points or (abs(self.path_points[-1][0] - px) > 1.0 or abs(self.path_points[-1][1] - py) > 1.0):
                 self.path_points.append((px, py))
                 
-                # Nối điểm cũ với điểm mới bằng một đoạn thẳng
                 if len(self.path_points) > 1:
                     p1 = self.path_points[-2]
                     p2 = self.path_points[-1]
                     line_segment = self.canvas.create_line(p1[0], p1[1], p2[0], p2[1], fill="#3b82f6", width=2)
                     self.path_line_ids.append(line_segment)
 
-                # Giới hạn chiều dài đường vẽ (tối đa 100 điểm)
                 if len(self.path_points) > 100:
                     self.path_points.pop(0)
                     if self.path_line_ids:
                         old_line = self.path_line_ids.pop(0)
                         self.canvas.delete(old_line)
 
-        # --- CẬP NHẬT GIAO DIỆN HIỂN THỊ ĐIỂM ĐỎ ---
         if self.current_x != -10.0:
             px, py = self.m_to_pixel(self.current_x, self.current_y)
             self.canvas.coords(self.user_point_id, px - 6, py - 6, px + 6, py + 6)
             self.canvas.coords(self.text_id, px, py - 10)
-            self.canvas.itemconfig(self.text_id, text=f"{room_str} ({conf_val:.1f}%)\n({self.current_x:.1f}m, {self.current_y:.1f}m)")
+            self.canvas.itemconfig(self.text_id, text=f"WKNN + PF Filter\n({self.current_x:.2f}m, {self.current_y:.2f}m)")
 
         if is_running:
             self.root.after(50, self.update_gui)
