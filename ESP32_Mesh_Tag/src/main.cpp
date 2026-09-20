@@ -3,30 +3,23 @@
 #include <ArduinoJson.h>
 
 #include "config.h"
-#include "EMA_filter.h"
 #include "WifiScanner.h"
-
 
 Scheduler     userScheduler;  
 painlessMesh  mesh;
-EMAFilter     emaFilter(EMA_ALPHA);
 WifiScanner   scanner;
-
 
 unsigned long lastSendTime   = 0;  
 unsigned long scanIntervalMs = SCAN_INTERVAL_MIN_MS;
 unsigned long nextScanAttemptTime = 0;
 unsigned long scanStartTime  = 0;
 
-
 void processAndSend();
 void meshOnReceive(uint32_t from, String& msg);
 void meshOnNewConnection(uint32_t nodeId);
 void meshOnChangedConnections();
 
-// ============================================================
-// SETUP
-// ============================================================
+
 void setup() {
     Serial.begin(115200);
     delay(200);
@@ -42,8 +35,7 @@ void setup() {
 
     Serial.printf("[TAG] Node ID: %u | TAG_ID: %s\n", mesh.getNodeId(), TAG_ID);
     Serial.printf("[TAG] Mesh PREFIX: %s | PORT: %d\n", MESH_PREFIX, MESH_PORT);
-    Serial.printf("[TAG] Scan interval: %d-%dms | EMA alpha: %.2f\n",
-                  SCAN_INTERVAL_MIN_MS, SCAN_INTERVAL_MAX_MS, EMA_ALPHA);
+    Serial.printf("[TAG] Scan interval: %d-%dms\n", SCAN_INTERVAL_MIN_MS, SCAN_INTERVAL_MAX_MS);
     Serial.printf("[TAG] Theo doi %d BSSIDs muc tieu (ASYNC scan mode)\n", NUM_TARGET_BSSIDS);
 }
 
@@ -88,34 +80,23 @@ void processAndSend() {
     std::vector<RssiEntry> rawResults =
         scanner.collectResults(TARGET_BSSIDS, NUM_TARGET_BSSIDS);
 
-    // --- Buoc 2: Ap dung bo loc EMA len tung BSSID ---
-    float emaValues[NUM_TARGET_BSSIDS];
-    for (uint8_t i = 0; i < NUM_TARGET_BSSIDS; i++) {
-        if (rawResults[i].found) {
-            // Chỉ cập nhật EMA khi thật sự tìm thấy sóng
-            emaValues[i] = emaFilter.update(rawResults[i].bssid, rawResults[i].rssi);
-        } else {
-            // [ĐÃ SỬA] TUYỆT ĐỐI KHÔNG đưa -100 vào hàm update() làm hỏng bộ lọc!
-            // Chỉ gán trực tiếp -100 để báo cho PC biết là mất tín hiệu.
-            emaValues[i] = -100.0f;
-        }
-    }
-
-    
-    
+    // --- Buoc 2: Dong goi du lieu Raw vao JSON ---
     JsonDocument doc;
     doc["tag_id"] = TAG_ID;
     JsonObject rssiMap = doc["rssi"].to<JsonObject>();
+    
     for (uint8_t i = 0; i < NUM_TARGET_BSSIDS; i++) {
-        rssiMap[TARGET_BSSIDS[i]] = round(emaValues[i] * 10.0f) / 10.0f;
+        if (rawResults[i].found) {
+            rssiMap[TARGET_BSSIDS[i]] = rawResults[i].rssi;
+        } else {
+            // Gan -100 de bao cho PC biet la mat tin hieu
+            rssiMap[TARGET_BSSIDS[i]] = -100;
+        }
     }
-
-
 
     String payload;
     payload.reserve(256);
     serializeJson(doc, payload);
-
    
     bool ok = mesh.sendBroadcast(payload);
 
@@ -123,15 +104,14 @@ void processAndSend() {
     Serial.printf("[TAG] Broadcast %s (%d bytes) -> %s | scan=%lums\n",
                   TAG_ID, payload.length(), ok ? "OK" : "FAIL", scanDuration);
 
+    // --- In debug ---
     for (uint8_t i = 0; i < NUM_TARGET_BSSIDS; i++) {
-        Serial.printf("  [%s] raw=%ddBm ema=%.1fdBm %s\n",
+        Serial.printf("  [%s] raw=%ddBm %s\n",
                       rawResults[i].bssid.c_str(),
-                      rawResults[i].found ? rawResults[i].rssi : -999,
-                      emaValues[i],
+                      rawResults[i].found ? rawResults[i].rssi : -100,
                       rawResults[i].found ? "" : "(NOT FOUND)");
     }
 }
-
 
 void meshOnReceive(uint32_t from, String& msg) {
     Serial.printf("[TAG] Received from %u: %s\n", from, msg.c_str());

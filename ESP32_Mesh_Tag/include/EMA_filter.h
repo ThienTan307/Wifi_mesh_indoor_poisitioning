@@ -14,4 +14,3 @@ private:
     float                   _alpha;   
     std::map<String, float> _state;   
 };
-//done

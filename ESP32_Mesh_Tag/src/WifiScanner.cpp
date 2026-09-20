@@ -21,7 +21,7 @@ bool WifiScanner::startScan() {
     }
 
    
-    int result = WiFi.scanNetworks(true, false, false,200, 1);
+    int result = WiFi.scanNetworks(true, false, false,300, 1);
 
     if (result == WIFI_SCAN_RUNNING) {
         _state = ScanState::SCANNING;
