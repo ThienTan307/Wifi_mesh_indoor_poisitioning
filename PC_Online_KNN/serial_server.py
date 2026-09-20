@@ -1,19 +1,20 @@
-﻿import json
-import argparse
+﻿import argparse
 import sys
 import os
 import time
 
 import serial
 import serial.tools.list_ports
+from collections import defaultdict
+from knn_engine import OnlineKalmanFilter
 
-# Thu them import knn_engine tu cung thu muc
+# Thêm import knn_engine từ cùng thư mục
 _script_dir = os.path.dirname(os.path.abspath(__file__))
 if _script_dir not in sys.path:
     sys.path.insert(0, _script_dir)
 
 try:
-    from knn_engine import EMAFilter, load_dataset, predict_wknn, normalize_bssid, TARGET_BSSIDS
+    from knn_engine import load_dataset_auto, build_radio_map, predict_wknn, parse_packet
 except ImportError as e:
     print(f"[ERROR] Khong import duoc knn_engine: {e}")
     print("[ERROR] Dam bao file knn_engine.py co cung thu muc voi serial_server.py")
@@ -24,7 +25,6 @@ DEFAULT_PORT    = "COM19"
 DEFAULT_BAUD    = 115200
 DEFAULT_DATASET = "../PC_Offline_Collector/dataset_train.txt"
 DEFAULT_K       = 5
-DEFAULT_ALPHA   = 1.0
 
 
 def parse_args():
@@ -39,8 +39,8 @@ def parse_args():
                         help="Duong dan toi file dataset_train.txt")
     parser.add_argument("--k",       default=DEFAULT_K, type=int,
                         help=f"So hang xom K cho WKNN (mac dinh: {DEFAULT_K})")
-    parser.add_argument("--alpha",   default=DEFAULT_ALPHA, type=float,
-                        help=f"He so EMA alpha (mac dinh: {DEFAULT_ALPHA})")
+    parser.add_argument("--keep-legacy", action="store_true",
+                        help="Giu cac ban ghi cu chua AP ngoai TARGET_BSSIDS (mac dinh: loai bo)")
     return parser.parse_args()
 
 
@@ -54,81 +54,16 @@ def list_available_ports():
     for p in ports:
         print(f"   {p.device}: {p.description}")
 
-
-def parse_gateway_payload(raw_line: str) -> tuple[str, dict]:
-    """
-    Parse 1 dong JSON nhan duoc tu ESP32_Mesh_Gateway.
-
-    Format mong doi:
-        {"tag_id": "TAG_01", "rssi": {"aa:bb:cc:...": -45.0, ...}}
-
-    Tra ve:
-        (tag_id: str, rssi_map: dict[bssid_norm -> float])
-        ("", {}) neu dong khong hop le
-    """
-    raw_line = raw_line.strip()
-
-    # Bo qua dong comment cua Gateway (bat dau bang '#')
-    if not raw_line or raw_line.startswith("#"):
-        return "", {}
-
-    # Bo qua dong khong phai JSON
-    if not (raw_line.startswith("{") and raw_line.endswith("}")):
-        return "", {}
-
-    try:
-        data = json.loads(raw_line)
-    except json.JSONDecodeError as e:
-        print(f"[WARN] JSON parse loi: {e} | Raw: {raw_line[:80]}")
-        return "", {}
-
-    if not isinstance(data, dict):
-        return "", {}
-
-    tag_id = str(data.get("i", data.get("tag_id", ""))).strip()
-
-    compact_rssi = data.get("r")
-    if isinstance(compact_rssi, list):
-        rssi_map = {}
-        for bssid, value in zip(TARGET_BSSIDS, compact_rssi):
-            try:
-                rssi_map[bssid] = float(value)
-            except (TypeError, ValueError):
-                rssi_map[bssid] = -100.0
-        return tag_id, rssi_map
-
-    rssi_raw = data.get("rssi", {})
-
-    if not isinstance(rssi_raw, dict):
-        print(f"[WARN] Truong 'rssi' khong phai dict: {raw_line[:80]}")
-        return tag_id, {}
-
-    # Normalize BSSID keys ve dinh dang chuan lowercase
-    rssi_map = {}
-    for bssid, val in rssi_raw.items():
-        norm = normalize_bssid(bssid)
-        if norm and val is not None:
-            try:
-                rssi_map[norm] = float(val)
-            except (TypeError, ValueError):
-                pass
-
-    return tag_id, rssi_map
-
-
 class SerialMeshServer:
-    """
-    Server doc du lieu tu ESP32_Mesh_Gateway qua Serial COM,
-    chay WKNN tren moi goi tin, in ket qua du doan ra terminal.
-    """
+    def __init__(self, port: str, baud: int, dataset_path: str, k: int, keep_legacy: bool = False):
+        self.port = port
+        self.baud = baud
+        self.k = k
+        
+      
+        self.tag_kalman_filters = defaultdict(lambda: defaultdict(OnlineKalmanFilter))
 
-    def __init__(self, port: str, baud: int, dataset_path: str, k: int, alpha: float):
-        self.port    = port
-        self.baud    = baud
-        self.k       = k
-        self.ema     = EMAFilter(alpha=alpha)
-
-        # -- 1. Tim va nap dataset fingerprint ---------------------
+       
         candidate_paths = [
             os.path.abspath(dataset_path),
             os.path.abspath(os.path.join(_script_dir, dataset_path)),
@@ -139,72 +74,63 @@ class SerialMeshServer:
         self.dataset = []
         for path in candidate_paths:
             if os.path.exists(path):
-                print(f"[INFO] Nap dataset tu: '{path}'...")
-                self.dataset = load_dataset(path)
+                print(f"[INFO] Nạp dataset từ: '{path}'...")
+                raw = load_dataset_auto(path)
+                self.dataset = build_radio_map(raw, drop_legacy=not keep_legacy)
                 if self.dataset:
-                    print(f"[OK]   Nap thanh cong {len(self.dataset)} mau Fingerprint.")
+                    print(f"[OK]   Radio map có {len(self.dataset)} ô Fingerprint.")
                     break
 
         if not self.dataset:
-            print("[WARN] Khong tim thay dataset! WKNN se khong du doan duoc.")
-            print("[WARN] Cu phap: --dataset <duong_dan_toi_dataset_train.txt>")
+            print("[WARN] Không tìm thấy dataset!")
 
-        # -- 2. Thong ke hoat dong ---------------------------------
-        self._total_packets  = 0
-        self._total_skipped  = 0
-        self._last_print_ts  = time.monotonic()
+        self._total_packets = 0
+        self._total_skipped = 0
 
-    def _process_packet(self, tag_id: str, rssi_map: dict) -> None:
-        """Xu ly 1 goi tin RSSI: loc EMA + du doan WKNN + in ket qua."""
+    def _process_packet(self, tag_id: str, raw_rssi_map: dict) -> None:
+        """Xử lý 1 gói tin RSSI: Lọc Kalman online -> Dự đoán WKNN + in kết quả."""
         self._total_packets += 1
 
-        if not rssi_map:
+        if not raw_rssi_map:
             self._total_skipped += 1
             return
 
-        # -- Ap dung EMA de lam muot RSSI truoc khi chay WKNN --
-        smoothed = {bssid: self.ema.update(bssid, int(val))
-                    for bssid, val in rssi_map.items()}
+        filtered_rssi_map = {}
+        for bssid, raw_val in raw_rssi_map.items():
+            smoothed_val = self.tag_kalman_filters[tag_id][bssid].update(float(raw_val))
+            filtered_rssi_map[bssid] = round(smoothed_val, 2)
+
 
         if not self.dataset:
-            # In RSSI thuan tuy neu chua co dataset
-            print(f"[{tag_id}] RSSI: {json.dumps(smoothed)}")
+            print(f"[{tag_id}] RSSI (Filtered): {filtered_rssi_map}")
             return
 
-        # -- Chay thuat toan WKNN --------------------------------
-        predicted_room, confidence, k_neighbors, x_pred, y_pred = predict_wknn(
-            current_rssi=smoothed,
+      
+        neighbors, x_pred, y_pred = predict_wknn(
+            current_rssi=filtered_rssi_map,
             dataset=self.dataset,
             k=self.k
         )
 
-        # -- Tim tang (floor) pho bien nhat tu k_neighbors -------
-        floors = [nb.get("floor") for nb in k_neighbors if nb.get("floor") is not None]
-        predicted_floor = max(set(floors), key=floors.count) if floors else None
+        if x_pred is None or y_pred is None:
+            self._total_skipped += 1
+            print(f"[WKNN] Tag={tag_id:8s} | Không dự đoán được | AP={len(filtered_rssi_map)}")
+            return
 
-        # -- In ket qua du doan ra terminal ----------------------
-        if x_pred is not None and y_pred is not None:
-            print(
-                f"[WKNN] Tag={tag_id:8s} | Phong: {predicted_room:20s} | "
-                f"X={x_pred:6.2f}m Y={y_pred:6.2f}m | "
-                f"Tang={predicted_floor} | "
-                f"Conf={confidence:5.1f}% | "
-                f"AP={len(smoothed)}"
-            )
-        else:
-            print(
-                f"[WKNN] Tag={tag_id:8s} | Phong: {predicted_room:20s} | "
-                f"Conf={confidence:5.1f}% | AP={len(smoothed)} "
-                f"(Fingerprint chua co X/Y)"
-            )
+        nearest = neighbors[0]
+        print(
+            f"[WKNN] Tag={tag_id:8s} | X={x_pred:6.2f}m Y={y_pred:6.2f}m | "
+            f"Ô gần nhất: {nearest['location']:12s} (d={nearest['distance']:5.1f} dB) | "
+            f"AP={len(filtered_rssi_map)}"
+        )
 
     def run(self):
         """Vong lap chinh: mo Serial, doc tung dong, xu ly."""
         print("=" * 60)
         print("  ESP32 MESH GATEWAY - SERIAL WKNN POSITIONING SERVER")
         print(f"  Port   : {self.port} @ {self.baud} baud")
-        print(f"  Dataset: {len(self.dataset)} mau Fingerprint")
-        print(f"  WKNN K : {self.k} | EMA alpha: {self.ema.alpha}")
+        print(f"  Dataset: {len(self.dataset)} o Fingerprint")
+        print(f"  WKNN K : {self.k}")
         print("=" * 60)
 
         try:
@@ -226,11 +152,7 @@ class SerialMeshServer:
                 if not raw:
                     continue  # Timeout readline, thu lai
 
-                try:
-                    line = raw.decode("utf-8", errors="ignore").strip()
-                except Exception:
-                    continue
-
+                line = raw.decode("utf-8", errors="ignore").strip()
                 if not line:
                     continue
 
@@ -239,11 +161,10 @@ class SerialMeshServer:
                     print(f"[GW] {line[1:].strip()}")
                     continue
 
-                # Parse va xu ly goi tin JSON
-                tag_id, rssi_map = parse_gateway_payload(line)
+                # Parse bang cung ham voi knn_map.py (xu ly ca goi "r" compact va "aps"/"rssi")
+                tag_id, rssi_map = parse_packet(line)
 
-                if not tag_id and not rssi_map:
-                    # Dong khong hop le, bo qua im lang
+                if not rssi_map:
                     self._total_skipped += 1
                     continue
 
@@ -265,7 +186,7 @@ def main():
         baud=args.baud,
         dataset_path=args.dataset,
         k=args.k,
-        alpha=args.alpha,
+        keep_legacy=args.keep_legacy,
     )
     server.run()
 
