@@ -25,7 +25,6 @@ DEFAULT_BAUD    = 115200
 DEFAULT_OUTPUT  = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset_train.txt")
 DEFAULT_SAMPLES = 20
 
-
 CELL_SIZE_M = 0.3      
 STEP_CELLS  = 4
 MAX_COLS    = 52
@@ -90,27 +89,27 @@ def generate_zigzag_grid_route():
     return route
 
 # =====================================================================
-# THÊM HÀM KALMAN FILTER 1D TẠI ĐÂY
+# HÀM LỌC NHIỄU KALMAN 1 CHIỀU
 # =====================================================================
 def kalman_filter_1d(measurements, Q=1e-4, R=0.1):
     """
     Lọc nhiễu mảng giá trị RSSI bằng Kalman 1 chiều.
-    - Q: Nhiễu hệ thống.
-    - R: Nhiễu đo lường (môi trường).
+    - Q: Nhiễu hệ thống (Process noise)
+    - R: Nhiễu đo lường (Measurement noise)
     """
     if not measurements:
         return []
     
-    x_est = measurements[0]
-    P = 1.0
+    x_est = measurements[0]  # Khởi tạo trạng thái ban đầu
+    P = 1.0                  # Sai số ước lượng ban đầu
     
     filtered_rssi = []
     for z in measurements:
-        # Predict
+        # Predict (Dự đoán)
         x_pred = x_est
         P_pred = P + Q
         
-        # Update
+        # Update (Cập nhật)
         K = P_pred / (P_pred + R)
         x_est = x_pred + K * (z - x_pred)
         P = (1 - K) * P_pred
@@ -195,7 +194,7 @@ def main():
                     if count > 0 and collected_rssi:
                         
                         # =====================================================
-                        # THAY ĐỔI: Lọc Kalman và tính Trung vị (Median)
+                        # Lọc Kalman và tính Trung vị (Median)
                         # =====================================================
                         processed_rssi_map = {}
                         for bssid, rssi_list in collected_rssi.items():
@@ -209,7 +208,7 @@ def main():
                         # =====================================================
 
                         record = {
-                            "room"    : toa_do,
+                            "room" : toa_do,
                             "x"    : x_val,
                             "y"    : y_val,
                             "aps"  : processed_rssi_map, # Sử dụng dữ liệu đã lọc
