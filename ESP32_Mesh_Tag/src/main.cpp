@@ -39,15 +39,13 @@ void setup() {
     Serial.printf("[TAG] Theo doi %d BSSIDs muc tieu (ASYNC scan mode)\n", NUM_TARGET_BSSIDS);
 }
 
-// ============================================================
-// LOOP 
-// ============================================================
+
 void loop() {
     mesh.update();
 
     unsigned long now = millis();
 
-    // PHA 1: Bat dau scan moi
+
     if (scanner.isIdle() &&
         (now - lastSendTime >= scanIntervalMs) &&
         (now >= nextScanAttemptTime)) {
@@ -69,18 +67,16 @@ void loop() {
     }
 }
 
-// ============================================================
-// HAM XU LY CHINH
-// ============================================================
+
 void processAndSend() {
     unsigned long now = millis();
     unsigned long scanDuration = now - scanStartTime;
 
-    // --- Buoc 1: Doc ket qua scan tu scanner ---
+
     std::vector<RssiEntry> rawResults =
         scanner.collectResults(TARGET_BSSIDS, NUM_TARGET_BSSIDS);
 
-    // --- Buoc 2: Dong goi du lieu Raw vao JSON ---
+  
     JsonDocument doc;
     doc["tag_id"] = TAG_ID;
     JsonObject rssiMap = doc["rssi"].to<JsonObject>();
@@ -89,7 +85,7 @@ void processAndSend() {
         if (rawResults[i].found) {
             rssiMap[TARGET_BSSIDS[i]] = rawResults[i].rssi;
         } else {
-            // Gan -100 de bao cho PC biet la mat tin hieu
+        
             rssiMap[TARGET_BSSIDS[i]] = -100;
         }
     }
@@ -104,7 +100,7 @@ void processAndSend() {
     Serial.printf("[TAG] Broadcast %s (%d bytes) -> %s | scan=%lums\n",
                   TAG_ID, payload.length(), ok ? "OK" : "FAIL", scanDuration);
 
-    // --- In debug ---
+   
     for (uint8_t i = 0; i < NUM_TARGET_BSSIDS; i++) {
         Serial.printf("  [%s] raw=%ddBm %s\n",
                       rawResults[i].bssid.c_str(),
@@ -114,7 +110,7 @@ void processAndSend() {
 }
 
 void meshOnReceive(uint32_t from, String& msg) {
-    Serial.printf("[TAG] Received from %u: %s\n", from, msg.c_str());
+    Serial.println(msg); 
 }
 
 void meshOnNewConnection(uint32_t nodeId) {
