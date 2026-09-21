@@ -5,7 +5,7 @@ import serial.tools.list_ports
 import time
 import argparse
 import sys
-import statistics  # Thêm thư viện này để tính Median
+import statistics  
 from collections import defaultdict
 
 PARENT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -20,10 +20,11 @@ except ImportError:
         return str(raw_bssid).strip().lower() if raw_bssid else ""
     TARGET_BSSIDS = []
 
-DEFAULT_PORT    = None
-DEFAULT_BAUD    = 115200
-DEFAULT_OUTPUT  = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset_train.txt")
-DEFAULT_SAMPLES = 20
+DEFAULT_PORT       = None
+DEFAULT_BAUD       = 115200
+DEFAULT_OUTPUT     = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset_train.txt")
+DEFAULT_OUTPUT_RAW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset_raw.txt")
+DEFAULT_SAMPLES    = 20
 
 CELL_SIZE_M = 0.3      
 STEP_CELLS  = 4
@@ -34,7 +35,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Auto Grid WiFi Fingerprint Collector with Kalman & Median Aggregation")
     parser.add_argument("--port", default=DEFAULT_PORT, help="COM port của ESP32")
     parser.add_argument("--baud", default=DEFAULT_BAUD, type=int, help="Baud rate")
-    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="File dataset đầu ra (.txt)")
+    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="File dataset huấn luyện đầu ra (.txt)")
+    parser.add_argument("--output-raw", default=DEFAULT_OUTPUT_RAW, help="File dataset thô đầu ra (.txt)")
     parser.add_argument("--samples", default=DEFAULT_SAMPLES, type=int, help="Số mẫu thu thập mỗi điểm để lọc nhiễu")
     return parser.parse_args()
 
@@ -88,28 +90,22 @@ def generate_zigzag_grid_route():
             route.append((x_meters, y_meters, f"Cell_C{c}_R{r}"))
     return route
 
-# =====================================================================
-# HÀM LỌC NHIỄU KALMAN 1 CHIỀU
-# =====================================================================
+
 def kalman_filter_1d(measurements, Q=1e-4, R=0.1):
     """
     Lọc nhiễu mảng giá trị RSSI bằng Kalman 1 chiều.
-    - Q: Nhiễu hệ thống (Process noise)
-    - R: Nhiễu đo lường (Measurement noise)
     """
     if not measurements:
         return []
     
-    x_est = measurements[0]  # Khởi tạo trạng thái ban đầu
-    P = 1.0                  # Sai số ước lượng ban đầu
+    x_est = measurements[0]  
+    P = 1.0                  
     
     filtered_rssi = []
     for z in measurements:
-        # Predict (Dự đoán)
         x_pred = x_est
         P_pred = P + Q
         
-        # Update (Cập nhật)
         K = P_pred / (P_pred + R)
         x_est = x_pred + K * (z - x_pred)
         P = (1 - K) * P_pred
@@ -117,7 +113,7 @@ def kalman_filter_1d(measurements, Q=1e-4, R=0.1):
         filtered_rssi.append(x_est)
         
     return filtered_rssi
-# =====================================================================
+
 
 def main():
     args = parse_args()
@@ -151,9 +147,13 @@ def main():
     output_dir = os.path.dirname(os.path.abspath(args.output))
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
+    output_raw_dir = os.path.dirname(os.path.abspath(args.output_raw))
+    if output_raw_dir:
+        os.makedirs(output_raw_dir, exist_ok=True)
 
     try:
-        with open(args.output, "a", encoding="utf-8") as f:
+       
+        with open(args.output, "a", encoding="utf-8") as f_train, open(args.output_raw, "a", encoding="utf-8") as f_raw:
             for idx, (x_val, y_val, toa_do) in enumerate(route, 1):
                 print(f"\n>>> [ĐIỂM {idx}/{len(route)}] Di chuyển đến: X={x_val}m, Y={y_val}m ({toa_do})")
                 
@@ -193,30 +193,43 @@ def main():
 
                     if count > 0 and collected_rssi:
                         
-                        # =====================================================
-                        # Lọc Kalman và tính Trung vị (Median)
-                        # =====================================================
+                        kalman_filtered_rssi = {}
                         processed_rssi_map = {}
+
+                        # XỬ LÝ DỮ LIỆU: Cho tất cả qua bộ lọc Kalman trước
                         for bssid, rssi_list in collected_rssi.items():
                             if rssi_list:
-                                # 1. Lọc nhiễu chuỗi mẫu bằng Kalman
+                                # 1. Lọc nhiễu bằng Kalman
                                 smoothed_list = kalman_filter_1d(rssi_list, Q=1e-4, R=0.1)
                                 
-                                # 2. Lấy Trung vị (Median) thay vì Mean
+                                # Lưu mảng đã lọc Kalman (làm tròn 2 số thập phân cho gọn file)
+                                kalman_filtered_rssi[bssid] = [round(val, 2) for val in smoothed_list]
+                                
+                                # 2. Tính trung vị từ mảng đã lọc Kalman
                                 median_val = statistics.median(smoothed_list)
                                 processed_rssi_map[bssid] = round(median_val, 2)
-                        # =====================================================
 
-                        record = {
+                        # GHI FILE RAW: Dữ liệu CÓ qua Kalman nhưng KHÔNG qua trung vị (vẫn là mảng/list)
+                        raw_record = {
+                            "room": toa_do,
+                            "x": x_val,
+                            "y": y_val,
+                            "aps": kalman_filtered_rssi
+                        }
+                        f_raw.write(json.dumps(raw_record, ensure_ascii=False) + "\n")
+                        f_raw.flush()
+
+                        # GHI FILE TRAIN: Dữ liệu ĐÃ qua Kalman VÀ qua trung vị (chỉ còn 1 giá trị)
+                        train_record = {
                             "room" : toa_do,
                             "x"    : x_val,
                             "y"    : y_val,
-                            "aps"  : processed_rssi_map, # Sử dụng dữ liệu đã lọc
+                            "aps"  : processed_rssi_map, 
                         }
+                        f_train.write(json.dumps(train_record, ensure_ascii=False) + "\n")
+                        f_train.flush()
                         
-                        f.write(json.dumps(record, ensure_ascii=False) + "\n")
-                        f.flush()
-                        print(f"    [XONG] Đã lọc Kalman, tính Trung vị và ghi vân tay chuẩn cho điểm {toa_do}!")
+                        print(f"    [XONG] Đã ghi xong dữ liệu Raw(Kalman) và Train(Kalman+Median) cho điểm {toa_do}!")
                     else:
                         print(f"    [WARN] Không thu thập được dữ liệu hợp lệ tại điểm {toa_do}.")
 
