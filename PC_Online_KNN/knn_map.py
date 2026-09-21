@@ -42,11 +42,11 @@ data_queue = queue.Queue(maxsize=1)
 is_running = True
 NUM_PARTICLES = 1000
 
-# --- Tham số bộ lọc hạt (tinh chỉnh bằng mô phỏng: đi bộ ~1 m/s, ~1 gói/giây) ---
-PF_POS_NOISE = 1.0        # nhiễu vị trí (m) sau 1 giây; tự co giãn theo sqrt(dt)
-PF_SENSOR_STD = 1.5       # độ tin cậy phép đo WKNN (m). Trước đây 5.0 -> PF gần như không bám phép đo
-MAX_SPEED_MPS = 3.0       # chặn bước nhảy phi thực tế của WKNN: tối đa MAX_SPEED_MPS * dt (m)
-MIN_MOVE_THRESHOLD = 0.1  # vùng chết (m): nhảy nhỏ hơn thì coi như đứng yên
+
+PF_POS_NOISE = 1.0        
+PF_SENSOR_STD = 1.5      
+MAX_SPEED_MPS = 3.0      
+MIN_MOVE_THRESHOLD = 0.1  
 
 
 def detect_esp32_port() -> str:

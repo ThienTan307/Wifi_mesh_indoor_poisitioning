@@ -8,7 +8,7 @@ import serial.tools.list_ports
 from collections import defaultdict
 from knn_engine import OnlineKalmanFilter
 
-# Thêm import knn_engine từ cùng thư mục
+
 _script_dir = os.path.dirname(os.path.abspath(__file__))
 if _script_dir not in sys.path:
     sys.path.insert(0, _script_dir)
@@ -20,7 +20,7 @@ except ImportError as e:
     print("[ERROR] Dam bao file knn_engine.py co cung thu muc voi serial_server.py")
     sys.exit(1)
 
-# ── Cau hinh mac dinh ──────────────────────────────────────────────────────────
+
 DEFAULT_PORT    = "COM19"
 DEFAULT_BAUD    = 115200
 DEFAULT_DATASET = "../PC_Offline_Collector/dataset_train.txt"
@@ -150,18 +150,18 @@ class SerialMeshServer:
                     break
 
                 if not raw:
-                    continue  # Timeout readline, thu lai
+                    continue  
 
                 line = raw.decode("utf-8", errors="ignore").strip()
                 if not line:
                     continue
 
-                # In dong comment cua Gateway ra terminal (thong tin network)
+               
                 if line.startswith("#"):
                     print(f"[GW] {line[1:].strip()}")
                     continue
 
-                # Parse bang cung ham voi knn_map.py (xu ly ca goi "r" compact va "aps"/"rssi")
+             
                 tag_id, rssi_map = parse_packet(line)
 
                 if not rssi_map:
