@@ -30,7 +30,8 @@ This project implements an **infrastructure-free, self-organizing Wi-Fi Mesh ind
 ### 2.1 Self-Organizing Wi-Fi Mesh Topology
 The system consists of a portable positioning **Tag** operating inside a two-tier wireless mesh infrastructure comprising **Anchor Nodes** and a **Gateway Node**.
 
-![Figure 1 - Wi-Fi Mesh System Architecture](<img width="1915" height="1043" alt="image" src="https://github.com/user-attachments/assets/fb006307-9f1c-40ec-a970-72f6a79baf27" />)
+<img width="1915" height="1043" alt="image" src="https://github.com/user-attachments/assets/6ed5b9dc-deb0-436b-96ec-8561d31ee428" />
+
 
 - **Anchor Nodes (`AP-1` to `AP-4`):** Deployed at fixed, known 2D coordinates across the target area. Each Anchor acts simultaneously as a Wi-Fi reference beacon and a self-healing mesh router that automatically discovers neighbors, computes the shortest routing path, and relays packets across intermediate hops without wired backhaul.
 - **Mobile Tag:** Carried by the tracked target; continuously scans RSSI values from surrounding Anchor Nodes, packs the measurements into a MAC-ordered JSON payload, and transmits the frame to the Anchor Node with the strongest link quality.
