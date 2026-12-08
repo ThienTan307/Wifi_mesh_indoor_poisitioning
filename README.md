@@ -73,7 +73,6 @@ where $a_i$ and $b_i$ represent tile indices along the $x$- and $y$-axes from th
 
 <img width="1501" height="1038" alt="image" src="https://github.com/user-attachments/assets/6497967a-44bc-45e6-9106-04fb9e67e359" />
 
-> **📌 Insert Figure 2 (`assets/fig2_grid_layout.png`):** *2D coordinate grid ($8 \times 16\text{ m}$) showing the 84 Reference Points (green markers) and the physical positions of Anchor Nodes `AP-1` through `AP-4` (blue triangles).*
 
 ### 3.2 Raw RSSI Acquisition & MAC Indexing
 At each Reference Point $p_i$, the Tag is mounted at a constant height of $2.0\text{ m}$ with fixed orientation and collects $S = 50$ consecutive scans from $N = 4$ Anchor Nodes:
@@ -83,8 +82,6 @@ s_{ij} = \left[ \text{rssi}_{ij}^{(1)}, \text{rssi}_{ij}^{(2)}, \dots, \text{rss
 ```
 
 <img width="2579" height="1131" alt="image" src="https://github.com/user-attachments/assets/1e85d71d-7f6c-456a-9574-873d565d4362" />
-
-> **📌 Insert Figure 3 (`assets/fig3_tag_anchor_workflow.png`):** *Operational workflows of the Mobile Tag (RSSI scanning, `-100 dBm` missing-signal imputation, JSON serialization) and Anchor Nodes (mesh routing and multi-hop forwarding).*
 
 To preserve vector dimensional consistency regardless of packet arrival order, Anchor readings are ordered by a fixed hardware **MAC address** lookup table. If an Anchor beacon is undetected during a scan, its RSSI entry defaults to `-100 dBm`.
 
@@ -119,7 +116,6 @@ d_i = \sqrt{\sum_{j=1}^{N} \left(\text{RSSI}_j - \widetilde{\text{rssi}}_{ij}\ri
 
 <img width="946" height="1160" alt="image" src="https://github.com/user-attachments/assets/f51caadb-0ddd-4085-94e0-f53912ea8dd6" />
 
-> **📌 Insert Figure 4 (`assets/fig4_wknn_flowchart.png`):** *Server-side WKNN localization pipeline: Euclidean distance computation, selection of $K = 5$ nearest neighbors, Gaussian weighting ($\sigma = 15$), and weighted coordinate averaging.*
 
 The $K = 5$ closest Reference Points ($\mathcal{N}_K$) are selected and weighted using a Gaussian kernel with bandwidth $\sigma = 15$ (tuned via grid search over $K \in [3, 4, 5]$ and $\sigma \in [10, 15, 20]$):
 
@@ -153,7 +149,6 @@ Because indoor positioning error distributions are inherently non-Gaussian, the 
 
 <img width="1300" height="703" alt="image" src="https://github.com/user-attachments/assets/9a57e367-216c-4223-9a18-ceb5b228be05" />
 
-> **📌 Insert Figure 5 (`assets/fig5_particle_filter.png`):** *Particle Filter state refinement illustrating scattered particle hypotheses before resampling (left) and concentrated convergence around the target position after resampling (right).*
 
 At each update cycle, particle weights $w^{(m)}$ are evaluated against incoming observations and resampled to discard low-confidence outliers, producing a continuous, jitter-free trajectory on the live map.
 
@@ -166,7 +161,6 @@ The system was deployed and benchmarked across an $8 \times 16\text{ m}$ indoor 
 
 <img width="1999" height="1031" alt="image" src="https://github.com/user-attachments/assets/3921e063-c020-4b2d-85a2-1919d1793fe8" />
 
-> **📌 Insert Figure 6 (`assets/fig6_rssi_heatmap.png`):** *Spatial Wi-Fi coverage contour heatmap showing RSSI signal strength distribution (dBm) across the $8 \times 16\text{ m}$ testbed.*
 
 The missing RSSI ratio $P_{\text{missing}}$ per Anchor Node is computed as:
 
@@ -194,11 +188,6 @@ Out of $4,199$ evaluated scan cycles, **98.48%** captured valid RSSI readings fr
 ### 5.3 Trajectory Denoising & Dynamic Tracking Performance
 
 <img width="380" height="391" alt="image" src="https://github.com/user-attachments/assets/a2b28fe1-72c3-4ede-9d90-9d809eb5cbf0" />
-
-> **📌 Insert Figure 7 (`assets/fig7_kalman_pf_smoothing.png`):** *Denoising comparison between raw WKNN coordinate predictions (red markers) and the smoothed trajectory after cascaded Kalman + Particle Filtering (blue curve).*
-
-
-> **📌 Insert Figure 8 (`assets/fig8_realtime_path.png`):** *Real-time experimental tracking trajectory (blue curve) compared against the ground-truth reference movement path (black arrows).*
 
 - **Trajectory Adherence & Spike Suppression:** Cascading the Kalman Filter and Particle Filter suppresses severe multipath coordinate jumps ($>3.5\text{ m}$ spikes) and yields a smooth trajectory that closely tracks the overall geometry of the reference path, with minor localized deviations occurring primarily around sharp turns due to dynamic indoor RSSI noise.
 - **Mesh Routing vs. RF Sensing Loss:** The architecture separates two distinct failure modes:
