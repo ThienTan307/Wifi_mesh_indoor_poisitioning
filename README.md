@@ -1,4 +1,3 @@
-<img width="1501" height="1038" alt="image" src="https://github.com/user-attachments/assets/c83fbc93-fd6c-4e99-88df-2f55fcd2dd4c" /><div align="center">
 
 # 📡 Wi-Fi Mesh Indoor Positioning System (IPS)
 
