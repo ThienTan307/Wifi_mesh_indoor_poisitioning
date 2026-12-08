@@ -185,6 +185,7 @@ Out of $4,199$ evaluated scan cycles, **98.48%** captured valid RSSI readings fr
 | **2 Anchors Only (2 Missing Values)** | 3 | `0.07%` |
 
 ### 5.3 Trajectory Denoising & Dynamic Tracking Performance
+<img width="1288" height="948" alt="image" src="https://github.com/user-attachments/assets/4b838ad3-2aab-4852-be7d-58108f8230f7" />
 
 - **Trajectory Adherence & Spike Suppression:** Cascading the Kalman Filter and Particle Filter suppresses severe multipath coordinate jumps ($>3.5\text{ m}$ spikes) and yields a smooth trajectory that closely tracks the overall geometry of the reference path, with minor localized deviations occurring primarily around sharp turns due to dynamic indoor RSSI noise.
 - **Mesh Routing vs. RF Sensing Loss:** The architecture separates two distinct failure modes:
